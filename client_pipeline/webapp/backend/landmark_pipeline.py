@@ -22,6 +22,7 @@ from src.features.joint_angles import (
 
 MODELS_DIR = EXPERIMENT_ROOT / "models"
 
+# Tabel 3.7: perubahan arah 8 derajat, jarak 0,5 detik, 30% teratas disaring, minimal 3 window
 SEG_HYSTERESIS_DEG = 8.0
 SEG_MIN_SEC = 0.5
 PHASE_GATE_TOP_FRAC = 0.30
@@ -36,21 +37,23 @@ def _majority_class(preds):
 
 
 def _phase_gated_seg_class(seg_windows, min_amplitude_deg):
-    # min_amplitude_deg: reuse OnlineRepCounter.min_prominence_deg (BUKAN angka
-    # baru) -- siklus dgn rentang sudut (hi-lo) di bawah ini dianggap goyangan
-    # kecil (mis. berdiri diam), BUKAN repetisi sungguhan. Sama persis dgn
-    # app.py produksi.
+    # rentang sudut minimal satu siklus = prominence repetisi (12, 12, 14 derajat; Tabel 3.7)
+    # hanya window yang punya kelas dan sudut utama
     pairs = [(c, a) for (c, a) in seg_windows if c is not None and a is not None]
+    # minimal 3 window
     if len(pairs) < MIN_SEG_WINDOWS:
         return None
     angles = [a for (_, a) in pairs]
+    # rentang sudut siklus
     lo, hi = min(angles), max(angles)
     if hi - lo < min_amplitude_deg:
         return None
+    # buang 30% bagian tertinggi rentang sudut (tubuh hampir tegak)
     cut = lo + (hi - lo) * (1.0 - PHASE_GATE_TOP_FRAC)
     kept = [c for (c, a) in pairs if a <= cut]
     if len(kept) < MIN_SEG_WINDOWS:
         return None
+    # majority vote dari window yang tersisa
     return _majority_class(kept)
 
 
@@ -60,6 +63,7 @@ def _update_seg_state(seg_state, a, t):
     if seg_state["extreme_val"] is None:
         seg_state["extreme_val"], seg_state["direction"] = a, "up"
         return False
+    # arah naik: siklus ditutup bila sudut turun 8 derajat dari nilai tertinggi
     if seg_state["direction"] == "up":
         if a >= seg_state["extreme_val"]:
             seg_state["extreme_val"] = a
@@ -89,6 +93,7 @@ def _update_seg_state(seg_state, a, t):
         return False
 
 
+# server: sudut -> buffer 15 frame -> 363 fitur -> Random Forest -> evaluasi siklus
 class LandmarkPosturePipeline:
     def __init__(self, exercise, countdown_sec=5.0, class_confidence_threshold=0.0):
         self.exercise = exercise
@@ -145,6 +150,7 @@ class LandmarkPosturePipeline:
                 for axis in ("x", "y", "z", "v"):
                     row[f"{name}_{axis}"] = float("nan")
 
+        # 11 sudut frame ini
         angles, _has_data = compute_frame_angles(row, self.visibility_threshold, self.use_z)
         primary = primary_angle_for_frame(row, self.exercise, self.visibility_threshold)
         primary = None if primary != primary else primary
@@ -153,21 +159,27 @@ class LandmarkPosturePipeline:
         confidence = None
         cycle_result = None
         if not in_countdown:
+            # hitung repetisi (terpisah dari klasifikasi)
             self.rep_counter.update(primary, timestamp_sec, feature_vector=angles)
 
+            # simpan sudut dan koordinat frame ini ke buffer 15 frame
             frame_features = dict(angles)
             for name in POSE_LANDMARK_NAMES:
                 for axis in ("x", "y", "z", "v"):
                     frame_features[f"{name}_{axis}"] = row[f"{name}_{axis}"]
             self._buffer.append(frame_features)
 
+            # buffer penuh: bentuk 363 fitur lalu prediksi
             if len(self._buffer) == self._swl:
                 predicted_class = self._predict_from_buffer()
                 confidence = self._last_confidence
 
+            # simpan hasil window bersama sudut utama
             self.seg_windows.append((predicted_class, primary))
+            # siklus ditutup bila arah sudut berbalik
             seg_done = _update_seg_state(self.seg_state, primary, timestamp_sec)
             if seg_done:
+                # kelas siklus: majority vote dari window yang lolos
                 seg_class = _phase_gated_seg_class(self.seg_windows, self.rep_counter.min_prominence_deg)
                 self.seg_windows = []
                 warning = get_warning(seg_class)
@@ -189,21 +201,26 @@ class LandmarkPosturePipeline:
 
     def _predict_from_buffer(self):
         window_row = {}
+        # 165 fitur: 11 sudut x 15 frame
         for f, frame_feat in enumerate(self._buffer):
             for col in ANGLE_COLUMNS:
                 window_row[f"{col}_f{f}"] = frame_feat[col]
+        # 132 fitur: rata-rata koordinat tiap landmark
         for name in POSE_LANDMARK_NAMES:
             for axis in ("x", "y", "z", "v"):
                 col = f"{name}_{axis}"
                 values = [frame_feat[col] for frame_feat in self._buffer]
                 valid = [v for v in values if v == v]
                 window_row[f"coord_mean_{col}"] = (sum(valid) / len(valid)) if valid else float("nan")
+        # 66 fitur: koordinat relatif (Persamaan 6-9)
         window_row.update(compute_relative_coordinates(window_row))
 
+        # ada nilai kosong: window tidak diprediksi
         if any(v != v for v in window_row.values()):
             self._last_confidence = None
             return None
 
+        # scaler lalu Random Forest dijalankan di dalam model
         X = pd.DataFrame([{c: window_row[c] for c in self.feat_cols}], columns=self.feat_cols)
         proba = self.pipeline.predict_proba(X)[0]
         rf_step = self.pipeline.named_steps["rf"]

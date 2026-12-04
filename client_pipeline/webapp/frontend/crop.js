@@ -1,5 +1,6 @@
 const TRAINING_ASPECT_RATIO = 1080 / 1920;
 
+// sama dengan expand_bbox di Python: padding, rasio 9:16, batas frame
 function expandBbox(bbox, paddingRatio, frameW, frameH, targetAspectRatio = TRAINING_ASPECT_RATIO) {
   let [x1, y1, x2, y2] = bbox;
   if (paddingRatio > 0) {

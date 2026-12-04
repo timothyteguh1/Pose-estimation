@@ -1,13 +1,7 @@
-"""11 joint angles (Eq. 1, proposal bab 6.2.1) from MediaPipe Pose landmarks.
-
-Angle at vertex B formed by points A-B-C, computed via the arccos dot-product
-form specified in the proposal (Eq. 1), not the arctan2 form used in Ko et
-al.'s code (mathematically equivalent, both give the unsigned angle in
-[0, 180] degrees).
-"""
+"""11 sudut sendi dari 33 landmark MediaPipe (Persamaan 1) dan koordinat relatif (Persamaan 6-9)."""
 import numpy as np
 
-# MediaPipe Pose landmark names in official landmark-index order (0-32).
+# 33 nama landmark MediaPipe, urut nomor 0-32
 POSE_LANDMARK_NAMES = [
     "nose", "left_eye_inner", "left_eye", "left_eye_outer",
     "right_eye_inner", "right_eye", "right_eye_outer",
@@ -22,9 +16,7 @@ POSE_LANDMARK_NAMES = [
 
 VISIBILITY_THRESHOLD = 0.6
 
-# Three-point (A, B, C) definitions for each joint angle. Vertex = B.
-# Matches the 11 angles Ko et al. (2024) extract, referenced by the proposal
-# (bab 6.2.1): Neck, L/R Shoulder, L/R Elbow, L/R Hip, L/R Knee, L/R Ankle.
+# tiga titik (A, B, C) tiap sudut; B adalah titik sudutnya (Tabel L1.1)
 JOINT_ANGLE_TRIPLES = {
     "left_elbow_angle": ("left_shoulder", "left_elbow", "left_wrist"),
     "right_elbow_angle": ("right_shoulder", "right_elbow", "right_wrist"),
@@ -37,7 +29,7 @@ JOINT_ANGLE_TRIPLES = {
     "left_ankle_angle": ("left_knee", "left_ankle", "left_heel"),
     "right_ankle_angle": ("right_knee", "right_ankle", "right_heel"),
 }
-# neck_angle is the average of two triples (left and right), handled separately.
+# sudut leher: rata-rata dua tiga-titik (kiri dan kanan)
 NECK_ANGLE_TRIPLES = (
     ("left_shoulder", "nose", "left_hip"),
     ("right_shoulder", "nose", "right_hip"),
@@ -45,9 +37,7 @@ NECK_ANGLE_TRIPLES = (
 
 ANGLE_COLUMNS = ["neck_angle"] + list(JOINT_ANGLE_TRIPLES.keys())
 
-# Pasangan kiri-kanan, dipakai flip augmentation (src/features/augmentation.py).
-# Tangani pola awalan ("left_shoulder") maupun akhiran ("mouth_left") -- MediaPipe
-# tidak konsisten. "nose" sengaja tidak masuk (tidak ada pasangan kiri-kanan).
+# pasangan landmark kiri-kanan untuk flip
 LEFT_RIGHT_LANDMARK_PAIRS = []
 _seen_lr = set()
 for _name in POSE_LANDMARK_NAMES:
@@ -67,23 +57,23 @@ LEFT_RIGHT_ANGLE_PAIRS = [(c, c.replace("left_", "right_", 1)) for c in ANGLE_CO
 
 
 def compute_relative_coordinates(coord):
-    """Koordinat relatif hip-centered (Lee et al., 2026, Sensors 26(2):392,
-    Persamaan 5-9), diterapkan ke semua 33 landmark. `coord`: dict/DataFrame
-    berisi kolom coord_mean_{name}_x / coord_mean_{name}_y untuk semua landmark.
-    """
+    """Koordinat relatif: pusat di tengah pinggul, skala panjang torso (Persamaan 6-9)."""
+    # Persamaan 6: titik tengah pinggul
     hip_x = (coord["coord_mean_left_hip_x"] + coord["coord_mean_right_hip_x"]) / 2
     hip_y = (coord["coord_mean_left_hip_y"] + coord["coord_mean_right_hip_y"]) / 2
+    # Persamaan 7: titik tengah bahu
     shoulder_x = (coord["coord_mean_left_shoulder_x"] + coord["coord_mean_right_shoulder_x"]) / 2
     shoulder_y = (coord["coord_mean_left_shoulder_y"] + coord["coord_mean_right_shoulder_y"]) / 2
+    # Persamaan 8: panjang torso (jarak titik tengah bahu ke titik tengah pinggul)
     scale = ((shoulder_x - hip_x) ** 2 + (shoulder_y - hip_y) ** 2) ** 0.5
+    # Persamaan 9: koordinat relatif = (titik - titik tengah pinggul) / panjang torso
     rel = {}
     for name in POSE_LANDMARK_NAMES:
         rel[f"coord_rel_{name}_x"] = (coord[f"coord_mean_{name}_x"] - hip_x) / scale
         rel[f"coord_rel_{name}_y"] = (coord[f"coord_mean_{name}_y"] - hip_y) / scale
     return rel
 
-# Primary joint angle used for automatic concentric/eccentric phase detection
-# (user-specified mapping): squat -> knee, bench press -> elbow, deadlift -> hip.
+# sudut utama per latihan: squat lutut, bench press siku, deadlift pinggul (Tabel 3.6)
 PRIMARY_ANGLE_BASE_BY_EXERCISE = {
     "squat": "knee_angle",
     "benchpress": "elbow_angle",
@@ -92,15 +82,17 @@ PRIMARY_ANGLE_BASE_BY_EXERCISE = {
 
 
 def calculate_angle(a, b, c):
-    """Eq. 1: angle at vertex b (degrees), via arccos of the BA.BC dot product."""
+    """Persamaan 1: sudut di titik b (derajat) dari arccos hasil kali titik BA dan BC."""
     a = np.asarray(a, dtype=float)
     b = np.asarray(b, dtype=float)
     c = np.asarray(c, dtype=float)
+    # BA dan BC: vektor dari titik sudut b ke titik a dan c
     ba = a - b
     bc = c - b
     denom = np.linalg.norm(ba) * np.linalg.norm(bc)
     if denom == 0:
         return np.nan
+    # cos sudut, dibatasi -1 sampai 1 supaya arccos aman
     cosine = np.clip(np.dot(ba, bc) / denom, -1.0, 1.0)
     return float(np.degrees(np.arccos(cosine)))
 
@@ -114,9 +106,7 @@ def landmark_xyz(row, name):
 
 
 def landmark_point(row, name, use_z=False):
-    """2D (x,y) default -- persis Ko et al (z tersimpan tapi tidak dipakai
-    di rumus sudut). use_z=True cuma utk eksperimen pembanding
-    (build_dataset.py --use-z)."""
+    """Titik (x, y) satu landmark; z ikut hanya bila use_z=True."""
     return landmark_xyz(row, name) if use_z else landmark_xy(row, name)
 
 
@@ -125,13 +115,9 @@ def landmark_visibility(row, name):
 
 
 def compute_joint_angles(row, visibility_threshold=VISIBILITY_THRESHOLD, use_z=False):
-    """Compute all 11 joint angles (degrees) from one landmark row.
-
-    Filter visibility per-titik (bab 6.2.1 proposal), bukan per-frame
-    all-or-nothing: tiap angle dicek dari 3 titik triple-nya sendiri, 1
-    titik di bawah ambang cuma bikin angle itu NaN, angle lain tetap
-    dihitung. Penting utk kamera 1 sisi yg wajar nutup 1 sisi tubuh."""
+    """Hitung 11 sudut satu frame; sudut jadi NaN bila salah satu dari tiga titiknya visibility < 0,6."""
     angles = {}
+    # sepuluh sudut sendi: dihitung bila ketiga titiknya visibility >= 0,6
     for angle_name, (a_name, b_name, c_name) in JOINT_ANGLE_TRIPLES.items():
         triple_ok = all(landmark_visibility(row, n) >= visibility_threshold
                          for n in (a_name, b_name, c_name))
@@ -141,6 +127,7 @@ def compute_joint_angles(row, visibility_threshold=VISIBILITY_THRESHOLD, use_z=F
             if triple_ok else np.nan
         )
 
+    # sudut leher: dua tiga-titik (kiri dan kanan)
     neck_values = []
     for a_name, b_name, c_name in NECK_ANGLE_TRIPLES:
         triple_ok = all(landmark_visibility(row, n) >= visibility_threshold
@@ -150,28 +137,21 @@ def compute_joint_angles(row, visibility_threshold=VISIBILITY_THRESHOLD, use_z=F
                              landmark_point(row, c_name, use_z))
             if triple_ok else np.nan
         )
+    # rata-rata sisi yang terbaca (satu sisi cukup)
     angles["neck_angle"] = float(np.nanmean(neck_values)) if not all(np.isnan(v) for v in neck_values) else np.nan
     return angles
 
 
 def compute_frame_angles(row, visibility_threshold=VISIBILITY_THRESHOLD, use_z=False):
-    """Hitung 11 joint angle + tandai frame "usable" secara longgar: orang
-    masih terdeteksi & setidaknya 1 dari 11 angle bisa dihitung.
-
-    Returns (angles dict, bisa berisi NaN per-angle; punya_data bool, False
-    cuma kalau semua angle NaN). Window yg masih ada NaN dibuang di level
-    WINDOW (sliding_window.py), bukan di level frame -- run tetap utuh."""
+    """11 sudut satu frame dan penanda usable (minimal satu sudut terisi)."""
+    # usable bila minimal satu sudut terisi
     angles = compute_joint_angles(row, visibility_threshold, use_z)
     has_data = not all(np.isnan(v) for v in angles.values())
     return angles, bool(has_data)
 
 
 def primary_angle_for_frame(row, exercise, visibility_threshold=VISIBILITY_THRESHOLD):
-    """Pick the primary angle (per PRIMARY_ANGLE_BASE_BY_EXERCISE) for one frame.
-
-    Averages left/right when both sides meet the visibility threshold, else
-    falls back to whichever side is visible, else NaN (occluded frame).
-    """
+    """Sudut utama latihan (Tabel 3.6): rata-rata kiri dan kanan, atau satu sisi bila hanya itu yang terlihat."""
     base = PRIMARY_ANGLE_BASE_BY_EXERCISE[exercise]
     triple_l = JOINT_ANGLE_TRIPLES[f"left_{base}"]
     triple_r = JOINT_ANGLE_TRIPLES[f"right_{base}"]
@@ -185,6 +165,7 @@ def primary_angle_for_frame(row, exercise, visibility_threshold=VISIBILITY_THRES
     ok_l = vis_l >= visibility_threshold
     ok_r = vis_r >= visibility_threshold
 
+    # rata-rata kiri dan kanan bila keduanya terlihat, kalau tidak pakai sisi yang terlihat
     if ok_l and ok_r:
         return (angle_l + angle_r) / 2.0
     if ok_l:

@@ -1,18 +1,4 @@
-"""Scaler khusus fitur ANGLE (165 kolom: 11 angle x swl posisi frame, hasil
-flatten). Kolom coordinate (132, rata-rata per window) sengaja tidak
-disentuh -- proposal (bab 6.2.4/8.3.1) dan Ko et al. cuma bicara normalisasi
-joint angle; coordinate MediaPipe sudah native [-1,1], tidak perlu
-diseragamkan lagi.
-
-Urutan (bab 8.3.1: normalisasi angle dulu, baru windowing): build_dataset.py
-panggil fit_frame()+transform_frame() di level FRAME (fit hanya dari frame
-train, diterapkan ke train+test) SEBELUM build_windows_from_runs() flatten
-jadi kolom _f0.._fN. Untuk inferensi (predict_video.py): transform() cuma
-menyentuh kolom angle_fN (broadcast per base-angle), coord_mean_* dibiarkan.
-
-Catatan: RF invariant thd transformasi monoton per kolom, jadi keputusan
-normalisasi coordinate ini tidak mengubah hasil evaluasi -- ini murni
-supaya proses match literal proposal."""
+"""Normalisasi Min-Max (Persamaan 5) untuk 11 kolom sudut; min dan max dari data latih, koordinat tidak dinormalisasi."""
 import re
 
 import numpy as np
@@ -25,17 +11,13 @@ _FRAME_COL_RE = re.compile(r"^(.+)_f(\d+)$")
 
 class WindowFeatureScaler:
     def __init__(self):
-        self.angle_min_ = {}  # base-angle (mis. "left_knee_angle") -> min
+        self.angle_min_ = {}  # nama sudut -> nilai minimum
         self.angle_max_ = {}
-        self.angle_cols_by_base_ = {}  # base-angle -> [window col _f0.._fN, ...] (butuh broadcast)
+        self.angle_cols_by_base_ = {}  # nama sudut -> kolom window _f0.._fN
 
-    # ------------------------------------------------------------------
-    # Tahap SEBELUM windowing: fit & transform ANGLE di level FRAME.
-    # ------------------------------------------------------------------
+    # dipakai saat pelatihan: per frame, sebelum window dibentuk
     def fit_frame(self, frame_df, columns=ANGLE_COLUMNS):
-        """frame_df: DataFrame level FRAME (1 baris = 1 frame), kolom =
-        ANGLE_COLUMNS. HANYA dari frame yang masuk alokasi TRAIN (cegah
-        leakage)."""
+        """Catat sudut terkecil dan terbesar dari frame latih saja."""
         for col in columns:
             if col not in frame_df.columns:
                 continue
@@ -45,22 +27,18 @@ class WindowFeatureScaler:
         return self
 
     def transform_frame(self, frame_df, columns=ANGLE_COLUMNS):
-        """Terapkan angle_min_/angle_max_ ke DataFrame level FRAME manapun
-        (train MAUPUN test -- scaler-nya sama, cuma di-fit dari train).
-        Dipanggil SEBELUM windowing. Kolom di luar ANGLE_COLUMNS (termasuk
-        coordinate) dibiarkan tidak berubah."""
+        """Ubah sudut tiap frame ke skala 0 sampai 1 (Persamaan 5), untuk data latih dan uji sebelum window dibentuk."""
         frame_df = frame_df.copy()
         for col in columns:
             if col not in self.angle_min_ or col not in frame_df.columns:
                 continue
             lo, hi = self.angle_min_[col], self.angle_max_[col]
             span = hi - lo
+            # Persamaan 5: (nilai - min) / (max - min)
             frame_df[col] = 0.0 if span == 0 else (frame_df[col] - lo) / span
         return frame_df
 
-    # ------------------------------------------------------------------
-    # Kenali struktur kolom WINDOW (dibutuhkan transform() utk inferensi).
-    # ------------------------------------------------------------------
+    # daftar kolom sudut pada window
     def configure_columns(self, window_columns):
         angle_cols_by_base = {}
         for c in window_columns:
@@ -72,10 +50,7 @@ class WindowFeatureScaler:
         self.angle_cols_by_base_ = angle_cols_by_base
         return self
 
-    # ------------------------------------------------------------------
-    # Inferensi ke video BARU (predict_video.py): window MENTAH TOTAL
-    # (angle belum ternormalisasi) -> 1 panggilan. coord_mean_* dibiarkan.
-    # ------------------------------------------------------------------
+    # dipakai saat live: per window setelah 363 fitur terbentuk
     def transform(self, X):
         was_df = isinstance(X, pd.DataFrame)
         X = pd.DataFrame(X).copy()
@@ -85,6 +60,7 @@ class WindowFeatureScaler:
                 continue
             lo, hi = self.angle_min_[base], self.angle_max_[base]
             span = hi - lo
+            # Persamaan 5: (nilai - min) / (max - min)
             X[cols] = 0.0 if span == 0 else (X[cols] - lo) / span
 
         return X if was_df else X.to_numpy()

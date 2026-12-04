@@ -1,25 +1,9 @@
-"""Tahap 1a: ekstraksi MediaPipe Pose landmarks dari raw video -> CSV per frame.
-
-Usage:
-    python src/extraction/extract_landmarks.py data/raw_videos/squat
-    python src/extraction/extract_landmarks.py data/raw_videos/squat/squat_correct_p1_left45_take01.mp4
-    python src/extraction/extract_landmarks.py data/raw_videos --out-dir data/extracted_landmarks
-
-Output: one CSV per video at data/extracted_landmarks/{exercise}/{video_stem}.csv
--- video mentah yang nested per-partisipan/per-kelas (mis.
-data/raw_videos/deadlift/p2/armsspread/xxx.mp4) hasil CSV-nya ikut nested
-sama strukturnya (lihat _relative_output_subpath()); video flat tetap CSV
-flat. Metadata columns (exercise, posture_class, participant_id,
-camera_angle, take, source_video, frame_idx, timestamp_sec) + 132 raw landmark
-columns (one x/y/z/v per MediaPipe landmark). No 'class'/'phase' column yet --
-that's added by label_phase.py.
-"""
+"""Ekstraksi pose dari video mentah ke CSV per frame (versi pertama; dipakai migrate_labels untuk fungsi bantu)."""
 import argparse
 import sys
 from pathlib import Path
 
-# torch harus di-import sebelum pandas di Windows -- kalau kebalik, rebutan
-# DLL c10.dll dan proses crash (WinError 1114).
+# torch harus diimpor lebih dulu di Windows (menghindari error DLL)
 import torch  # noqa: F401
 
 import cv2
@@ -62,28 +46,7 @@ TASKS_API_MODEL_PATH = (
 def extract_one_video(video_path, min_detection_confidence, min_tracking_confidence,
                         use_yolo_crop=False, yolo_confidence=0.7, crop_padding=0.75,
                         mediapipe_variant="legacy"):
-    """Run MediaPipe Pose over every frame of one video. Returns a DataFrame.
-
-    use_yolo_crop:
-    - False (default lama): MediaPipe langsung ke frame utuh, tanpa YOLO --
-      dipertahankan sbg opsi perbandingan, bukan produksi lagi.
-    - True (produksi): YOLO deteksi orang dulu -> crop (expand_bbox, persis
-      live_pipeline.py) -> baru MediaPipe jalan di hasil crop, supaya
-      training & live identik (tanpa ini, neck_angle bisa geser sampai 55
-      derajat di frame yg fisiknya sama, murni akibat crop). MediaPipe
-      tetap dipanggil tiap frame (tracker internal butuh itu); hasilnya
-      dipaksa NaN kalau YOLO tidak nemu orang -- gerbang yg sama dgn
-      live_pipeline.py.
-
-    mediapipe_variant:
-    - "legacy" (default, produksi arsitektur utama): mp.solutions.pose,
-      sama persis dgn Ko et al. dan src/app/live_pipeline.py.
-    - "tasks": mediapipe.tasks.python.vision.PoseLandmarker (model
-      pose_landmarker_full.task), sama dgn yg dipakai browser/JS di
-      client_pipeline (Tasks API tidak punya versi Legacy utk
-      browser) -- dipakai utk bangun dataset training KHUSUS arsitektur
-      client-side itu, supaya train/inference konsisten satu varian
-      MediaPipe (bukan dilatih dari Legacy tapi di-infer pakai Tasks API)."""
+    """Jalankan MediaPipe Pose pada tiap frame satu video; opsi YOLO crop dan varian MediaPipe (legacy atau tasks)."""
     cap = open_video_capture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"gagal membuka video: {video_path}")
@@ -140,7 +103,7 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
                 "timestamp_sec": frame_idx / fps,
             }
             landmarks = None
-            # use_yolo_crop=True dan YOLO tidak nemu orang -> paksa NaN.
+            # YOLO tidak menemukan orang: isi NaN
             if not use_yolo_crop or bbox:
                 if mediapipe_variant == "tasks":
                     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image)
@@ -149,8 +112,7 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
                         landmarks = result.pose_landmarks[0]
                 else:
                     image.flags.writeable = False
-                    # Selalu dipanggil (bbox ada atau tidak), persis live_pipeline.py
-                    # -- tracker internal MediaPipe butuh itu supaya tidak reset.
+                    # MediaPipe tetap dipanggil tiap frame (pelacak internalnya butuh itu)
                     results = pose.process(image)
                     if results.pose_landmarks is not None:
                         landmarks = results.pose_landmarks.landmark
@@ -173,10 +135,7 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
 
 
 def _relative_output_subpath(video_path, exercise):
-    """Subpath CSV output meniru lokasi video mentahnya relatif ke
-    raw_videos/{exercise}/ -- video nested per-partisipan/per-kelas hasil
-    CSV-nya ikut nested sama, video flat tetap flat. Fallback ke nama file
-    saja kalau video_path di luar raw_videos/{exercise}/."""
+    """Lokasi CSV mengikuti lokasi video mentah (subfolder ikut)."""
     exercise_root = RAW_VIDEOS_DIR / exercise
     try:
         rel = video_path.resolve().relative_to(exercise_root.resolve())
@@ -237,17 +196,13 @@ def main():
     parser.add_argument("--force", action="store_true",
                          help="ekstrak ulang walau CSV tujuan sudah pernah dilabeli (label lama akan HILANG)")
     parser.add_argument("--use-yolo-crop", action="store_true",
-                         help="produksi -- YOLO deteksi+crop dulu sebelum MediaPipe, persis "
-                              "live_pipeline.py. Default OFF (frame utuh) cuma utk perbandingan. "
-                              "Video yg sudah dilabeli: pakai scripts/migrate_yolo_crop.py, "
-                              "bukan flag ini langsung (label lama hilang).")
+                         help="YOLO cari orang dan crop dulu sebelum MediaPipe. "
+                              "Bawaan mati (frame utuh), hanya untuk pembanding.")
     parser.add_argument("--yolo-confidence", type=float, default=0.7)
     parser.add_argument("--crop-padding", type=float, default=0.75)
     parser.add_argument("--mediapipe-variant", choices=["legacy", "tasks"], default="legacy",
-                         help="'legacy' (default, produksi arsitektur utama) = mp.solutions.pose, "
-                              "sama dgn Ko et al. 'tasks' = PoseLandmarker Tasks API, dipakai utk "
-                              "bangun dataset training khusus arsitektur client-side (browser cuma "
-                              "punya Tasks API, tidak ada versi Legacy utk JS).")
+                         help="'legacy' (bawaan) = mp.solutions.pose. "
+                              "'tasks' = PoseLandmarker Tasks API, varian yang sama dengan MediaPipe di browser.")
     args = parser.parse_args()
 
     videos = find_videos(args.inputs)

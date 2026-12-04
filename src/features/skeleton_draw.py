@@ -1,7 +1,7 @@
 """Gambar skeleton (titik+garis) dari 1 baris landmark CSV ke atas frame video.
 
 Dipakai bareng oleh src/extraction/label_phase.py (review interaktif) dan
-src/extraction/preview_phase.py (render video QA), supaya konsisten.
+app.py di akar (versi pertama Streamlit), supaya konsisten.
 """
 import cv2
 import mediapipe as mp

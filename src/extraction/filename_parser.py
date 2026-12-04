@@ -1,10 +1,4 @@
-"""Parse raw video filenames into metadata.
-
-Convention (docs/project_context.md):
-    {exercise}_{posture_class}_p{participant_id}_{camera_angle}_take{NN}.mp4
-
-Example: squat_correct_p1_left45_take01.mp4
-"""
+"""Baca keterangan video dari nama berkas: {latihan}_{postur}_p{N}_{sudut}_take{NN}.mp4, mis. squat_correct_p1_left45_take01.mp4."""
 import re
 from pathlib import Path
 
@@ -28,11 +22,7 @@ class FilenameParseError(ValueError):
 
 
 def parse_video_filename(path):
-    """Parse a raw video path/filename into a metadata dict.
-
-    Raises FilenameParseError with a human-readable reason if the filename
-    doesn't match the naming convention, or uses an unknown exercise/posture.
-    """
+    """Ubah nama berkas video jadi keterangan (latihan, postur, partisipan, sudut kamera, take); error bila tidak sesuai pola."""
     name = Path(path).name
     match = _FILENAME_RE.match(name)
     if not match:

@@ -1,11 +1,4 @@
-"""Teks + audio peringatan kesalahan postur -- bab 8.3.3 proposal, gaya sama
-seperti Ko et al. (st.error() + audio pre-recorded, bukan TTS live). Audio
-digenerate sekali (scripts/generate_warning_audio.py, gTTS), disimpan di
-assets/audio/, diputar ulang oleh app.py.
-
-Kelas "correct" tidak punya pesan/audio. 9 kombinasi (3 exercise x 3 postur)
--- fase concentric/eccentric tidak dibedakan pesannya. Nama kelas postur
-persis sama dengan filename_parser.py."""
+"""Teks peringatan untuk tiap kesalahan postur (enam pesan)."""
 from pathlib import Path
 
 AUDIO_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "audio"
@@ -21,11 +14,7 @@ WARNING_MESSAGES = {
 
 
 def get_warning_key(predicted_class):
-    """predicted_class: string lengkap dari model, mis.
-    "benchpress_armsspread_concentric" -- potong suffix fase
-    ("_concentric"/"_eccentric") jadi key spt "benchpress_armsspread".
-    Return None kalau kelasnya "correct" (tidak perlu peringatan) atau
-    predicted_class None (belum ada window penuh)."""
+    """Ubah nama kelas (mis. squat_backbend_concentric) jadi kunci pesan (squat_backbend); kelas benar tidak punya pesan."""
     if predicted_class is None:
         return None
     key = predicted_class.rsplit("_", 1)[0]
@@ -35,8 +24,7 @@ def get_warning_key(predicted_class):
 
 
 def get_warning(predicted_class):
-    """Teks peringatan (Indonesia) utk ditampilkan (st.error/overlay teks di
-    video). None kalau tidak ada peringatan (lihat get_warning_key)."""
+    """Teks peringatan untuk kelas itu, atau None bila tidak perlu."""
     key = get_warning_key(predicted_class)
     if key is None:
         return None
@@ -44,9 +32,7 @@ def get_warning(predicted_class):
 
 
 def get_warning_audio_path(predicted_class):
-    """Path file .mp3 pre-recorded (assets/audio/<key>.mp3, lihat
-    scripts/generate_warning_audio.py) utk predicted_class ybs, atau None
-    kalau tidak ada peringatan / filenya belum digenerate."""
+    """Lokasi mp3 peringatan di assets/audio (tidak dipakai aplikasi web; audio diputar dari frontend)."""
     key = get_warning_key(predicted_class)
     if key is None:
         return None

@@ -1,45 +1,4 @@
-"""Tahap 1b: label fase konsentrik/eksentrik per frame.
-
-Auto-detect jalan dulu sebagai draft (deteksi titik balik pada sudut sendi
-utama per exercise: squat -> knee_angle, benchpress -> elbow_angle,
-deadlift -> hip_angle, via scipy.find_peaks dgn prominence+distance minimum,
-per segmen antar titik balik -- bukan diff per-frame, supaya tidak
-bolak-balik karena noise kecil). Lalu kamu review/koreksi manual lewat
-playback + keypress (ala Ko et al.) -- override manual selalu menang atas
-hasil auto.
-
-Resume: CSV yang sudah pernah dilabeli, frame manual-nya otomatis dimuat
-balik jadi override awal -- bebas quit & lanjut sesi lain waktu.
-
-Quit ('q'/ESC): frame yang belum kamu putuskan manual (u/d/e) otomatis
-ditandai EXCLUDED, supaya cuma frame yang benar-benar dilabeli manual yang
-jadi kelas nyata -- video langsung lolos syarat "0 sisa auto", dan bisa
-di-resume kapan saja utk melabel ulang bagian itu.
-
-Auto-trim: penekanan SPACE PERTAMA di tiap sesi menandai semua frame
-sebelumnya sebagai EXCLUDED (anggap masa persiapan) -- beda dari Ko et al.
-yang cuma menyimpan frame saat tombol ditekan (kita simpan semua frame
-kontinu, krn sliding window butuh itu). Matikan dgn --no-auto-trim-start.
-
-`posture_class` sudah pasti dari nama file video (1 video = 1 postur), tool
-ini cuma menentukan fase, kelas final 18-way = f"{exercise}_{posture_class}_{phase}".
-
-Usage:
-    python src/extraction/label_phase.py data/extracted_landmarks/squat/squat_correct_p1_left45_take01.csv
-    python src/extraction/label_phase.py <csv> --start-sec 12 --end-sec 42
-    python src/extraction/label_phase.py <csv> --auto-only   # skip playback, simpan draft auto saja
-
-Kontrol saat playback:
-    space        play / pause (PERTAMA KALI = tandai mulai gerakan, buang bagian sebelumnya)
-    u            tandai dari frame ini = UP / konsentrik   (berlaku terus)
-    d            tandai dari frame ini = DOWN / eksentrik  (berlaku terus)
-    e            tandai dari frame ini = EXCLUDED (dibuang, tidak jadi data)
-    r            kembali ikut hasil auto-detect
-    , / .        mundur / maju 1 frame (saat pause)
-    [ / ]        pelan / cepat-kan playback
-    s            simpan (tanpa keluar)
-    q / ESC      simpan & keluar (frame yang belum diputuskan manual -> otomatis EXCLUDED)
-"""
+"""Alat label fase naik/turun: tebakan otomatis dari puncak dan lembah sudut utama, lalu dikoreksi manual lewat pemutaran video."""
 import argparse
 import sys
 from pathlib import Path
@@ -66,9 +25,7 @@ CONCENTRIC = "concentric"
 ECCENTRIC = "eccentric"
 EXCLUDED = "excluded"
 
-# Tuned against squat_correct_p1_*_take01: prominence/distance rendah (mis. 10deg)
-# menangkap wobble kecil (warm-up, noise) sebagai "rep palsu"; nilai ini menyaring
-# itu sambil tetap menangkap repetisi asli (ayunan sudut ~80-130 derajat).
+# batas minimum agar goyangan kecil tidak dihitung sebagai repetisi
 DEFAULT_MIN_PROMINENCE_DEG = 40.0
 DEFAULT_MIN_DISTANCE_SEC = 0.8
 
@@ -81,12 +38,7 @@ PHASE_COLORS_BGR = {
 
 def find_turning_points(smoothed, fps, min_prominence_deg=DEFAULT_MIN_PROMINENCE_DEG,
                          min_distance_sec=DEFAULT_MIN_DISTANCE_SEC):
-    """Titik balik (peak=puncak, valley=lembah) pada smoothed angle.
-
-    prominence+distance minimum membuat titik balik ini tahan terhadap noise
-    kecil di sekitar titik balik asli (beda dengan diff per-frame yang bisa
-    kebalik-balik hanya karena fluktuasi kecil mendekati turunan nol).
-    """
+    """Cari puncak dan lembah sudut yang sudah dihaluskan (dengan prominence dan jarak minimum)."""
     values = smoothed.to_numpy()
     distance = max(1, int(min_distance_sec * fps))
     peak_idx, _ = find_peaks(values, prominence=min_prominence_deg, distance=distance)
@@ -100,15 +52,7 @@ def find_turning_points(smoothed, fps, min_prominence_deg=DEFAULT_MIN_PROMINENCE
 def compute_auto_phase(df, exercise, smooth_window=5, fps=30.0,
                         min_prominence_deg=DEFAULT_MIN_PROMINENCE_DEG,
                         min_distance_sec=DEFAULT_MIN_DISTANCE_SEC):
-    """Auto-detect phase per SEGMEN antar titik balik (bukan diff per-frame).
-
-    Naik menuju/menjauhi lembah = konsentrik, turun menuju/menjauhi puncak =
-    eksentrik. Karena batas segmen adalah titik balik yang sudah disaring
-    prominence+distance, fase tidak lagi bolak-balik akibat noise kecil persis
-    di sekitar titik balik (deepest point squat, top position, dst).
-
-    Returns (primary_angle series, phase_auto array, smoothed angle series).
-    """
+    """Tebak fase tiap segmen antar titik balik: naik = konsentrik, turun = eksentrik."""
     primary = df.apply(lambda row: primary_angle_for_frame(row, exercise), axis=1)
     smoothed = primary.rolling(smooth_window, center=True, min_periods=1).mean()
     smoothed = smoothed.interpolate(limit_direction="both")
@@ -118,20 +62,19 @@ def compute_auto_phase(df, exercise, smooth_window=5, fps=30.0,
     phase = np.empty(n, dtype=object)
 
     if not turning_points:
-        # tidak ada titik balik yang cukup jelas (mis. video terlalu pendek/flat):
-        # fallback ke arah tren keseluruhan.
+        # tidak ada titik balik jelas: pakai arah tren keseluruhan
         phase[:] = CONCENTRIC if smoothed.iloc[-1] >= smoothed.iloc[0] else ECCENTRIC
         return primary, phase, smoothed
 
-    # segmen sebelum titik balik pertama: arahnya "menuju" titik itu
+    # sebelum titik balik pertama: menuju titik itu
     first_idx, first_kind = turning_points[0]
     phase[: first_idx + 1] = CONCENTRIC if first_kind == "peak" else ECCENTRIC
 
-    # segmen antar titik balik: arahnya "menjauhi" titik balik di awal segmen
+    # antar titik balik: menjauhi titik balik di awal segmen
     for (idx_a, kind_a), (idx_b, _kind_b) in zip(turning_points, turning_points[1:]):
         phase[idx_a: idx_b + 1] = CONCENTRIC if kind_a == "valley" else ECCENTRIC
 
-    # segmen setelah titik balik terakhir: arahnya "menjauhi" titik itu
+    # setelah titik balik terakhir: menjauhi titik itu
     last_idx, last_kind = turning_points[-1]
     phase[last_idx:] = CONCENTRIC if last_kind == "valley" else ECCENTRIC
 
@@ -140,16 +83,13 @@ def compute_auto_phase(df, exercise, smooth_window=5, fps=30.0,
 
 def estimate_rep_count(smoothed, fps, min_prominence_deg=DEFAULT_MIN_PROMINENCE_DEG,
                         min_distance_sec=DEFAULT_MIN_DISTANCE_SEC):
-    """Estimasi jumlah repetisi (QA saja) dari jumlah puncak -- titik balik yang
-    sama dipakai compute_auto_phase(), supaya konsisten dgn segmentasi fase."""
+    """Perkiraan jumlah repetisi dari jumlah puncak (untuk pengecekan)."""
     turning_points = find_turning_points(smoothed, fps, min_prominence_deg, min_distance_sec)
     return sum(1 for _, kind in turning_points if kind == "peak")
 
 
 def find_source_video(exercise, source_video):
-    """Cari video mentah -- coba lokasi flat dulu, baru fallback ke
-    pencarian rekursif by nama file (video boleh nested per-partisipan/
-    per-kelas, mis. raw_videos/deadlift/p2/armsspread/...)."""
+    """Cari berkas video mentah dari nama CSV."""
     candidate = RAW_VIDEOS_DIR / exercise / source_video
     if candidate.exists():
         return candidate
@@ -194,8 +134,7 @@ def run_interactive_review(video_path, df, phase_auto, primary, meta, fps, overr
     idx = 0
     playing = False
     cap_pos = 0
-    # True kalau session ini sudah pernah ditekan space (play) sekali -- dipakai
-    # buat auto-trim start SEKALI SAJA di penekanan space pertama, bukan tiap toggle.
+    # sudah pernah menekan space (awal dipotong sekali saja)
     session_started = False
 
     def current_phase(i):
@@ -385,10 +324,7 @@ def build_arg_parser():
 
 
 def label_one_csv(csv_path, args):
-    """Jalankan alur review 1 CSV (dipakai oleh main() dan label_batch.py).
-
-    Returns True kalau berhasil diproses, False kalau di-skip/error.
-    """
+    """Jalankan pelabelan satu CSV; True bila berhasil."""
     csv_path = Path(csv_path)
     df = pd.read_csv(csv_path)
     if df.empty:
@@ -430,8 +366,7 @@ def label_one_csv(csv_path, args):
 
     override = np.array([None] * len(df), dtype=object)
 
-    # Resume: muat balik frame yang sudah ditandai manual dari sesi
-    # sebelumnya sebagai override awal.
+    # lanjutkan label manual dari sesi sebelumnya
     if "phase" in df.columns and "label_source" in df.columns:
         prev_manual_mask = (df["label_source"] == "manual").to_numpy()
         n_resumed = int(prev_manual_mask.sum())

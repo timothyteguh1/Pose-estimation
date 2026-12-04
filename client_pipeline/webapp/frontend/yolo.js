@@ -1,5 +1,6 @@
 const PERSON_CLASS = 0;
 
+// ubah ukuran frame ke 640x640 dengan tepi abu-abu
 function letterbox(source, srcW, srcH, canvasSize) {
   const w = srcW;
   const h = srcH;
@@ -20,6 +21,7 @@ function letterbox(source, srcW, srcH, canvasSize) {
   return { canvas, ctx, scale, padX, padY };
 }
 
+// piksel RGB menjadi tensor 0 sampai 1
 function canvasToTensor(canvas) {
   const ctx = canvas.getContext("2d");
   const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -44,6 +46,7 @@ function iou(a, b) {
   return inter / (areaA + areaB - inter);
 }
 
+// NMS: buang kotak yang saling tumpang tindih
 function nms(boxes, scores, iouThreshold) {
   const order = scores
     .map((s, i) => i)
@@ -61,6 +64,7 @@ function nms(boxes, scores, iouThreshold) {
   return keep;
 }
 
+// ambil kotak orang dengan skor tertinggi, lalu kembalikan ke ukuran frame asli
 function decodePersonBox(output, scale, padX, padY, origW, origH, confThreshold, iouThreshold) {
   const dims = output.dims;
   const numAttrs = dims[1];
@@ -105,14 +109,14 @@ class YoloDetector {
   // inputSize harus sama dengan resolusi ekspor model ONNX-nya.
   async load(modelUrl, inputSize) {
     this.inputSize = inputSize;
-    // onnxruntime-web 1.19.2 gagal di WebGPU (Softmax head DFL YOLOv11), 1.30.0 sudah benar.
+    // versi 1.30.0 dipakai karena 1.19.2 gagal di WebGPU untuk YOLO11
     // wasmPaths wajib diset manual untuk bundle non-default.
     ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/";
     ort.env.wasm.numThreads = navigator.hardwareConcurrency || 4;
     ort.env.wasm.simd = true;
     console.log("YOLO: navigator.gpu tersedia di device/browser ini:", !!navigator.gpu);
     try {
-      // webgpu dicoba sendiri (bukan array fallback) supaya jelas backend mana yang dipakai.
+      // coba WebGPU dulu; bila gagal pakai WASM (CPU)
       this.session = await ort.InferenceSession.create(modelUrl, { executionProviders: ["webgpu"] });
       this.backend = "webgpu (PASTI, bukan dugaan)";
       console.log("YOLO: PASTI pakai webgpu.");
@@ -125,10 +129,8 @@ class YoloDetector {
     }
   }
 
-  // source: <video> ATAU <canvas> (kanvas hasil pengecilan resolusi utk mode
-  // upload -- lihat getProcessingFrame() di index.html). srcW/srcH WAJIB
-  // dimensi source-nya sendiri, bukan video.videoWidth/Height, supaya kotak
-  // yg dikembalikan konsisten dgn koordinat source yg dipakai.
+  // source: <video> atau <canvas>; srcW dan srcH adalah ukuran source itu sendiri
+  // Tabel 3.5: confidence 0,7 dan NMS IoU 0,45
   async detect(source, srcW, srcH, confThreshold = 0.7, iouThreshold = 0.45) {
     const { canvas, scale, padX, padY } = letterbox(source, srcW, srcH, this.inputSize);
     const tensor = canvasToTensor(canvas);

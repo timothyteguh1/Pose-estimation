@@ -49,6 +49,7 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
 
     detector = PersonDetector(confidence_threshold=yolo_confidence)
 
+    # MediaPipe Pose: model full, 1 orang, confidence 0,5 (Tabel 3.4)
     options = PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(EXPERIMENT_ROOT / "models" / "pose_landmarker_full.task")),
         running_mode=RunningMode.VIDEO,
@@ -64,13 +65,16 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
         if not ok:
             break
 
+        # YOLO11n: cari orang di frame ini (confidence 0,7)
         bbox = detector.detect(frame)
         pose_input = frame
+        # crop: perbesar kotak orang (padding 0,75, rasio 9:16)
         if bbox:
             h, w = frame.shape[:2]
             crop_box = expand_bbox(bbox, crop_padding, w, h, target_aspect_ratio=TRAINING_VIDEO_ASPECT_RATIO)
             pose_input = frame[crop_box[1]:crop_box[3], crop_box[0]:crop_box[2]].copy()
 
+        # MediaPipe: ambil 33 landmark dari hasil crop
         rgb = cv2.cvtColor(pose_input, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         ts_ms = int(frame_idx * 1000 / fps)
@@ -80,6 +84,7 @@ def extract_one_video(video_path, min_detection_confidence, min_tracking_confide
             "frame_idx": frame_idx,
             "timestamp_sec": frame_idx / fps,
         }
+        # simpan x, y, z, visibility tiap landmark; kosong (NaN) bila tidak ada orang
         if bbox and result.pose_landmarks:
             lm = result.pose_landmarks[0]
             for name, p in zip(POSE_LANDMARK_NAMES, lm):
@@ -111,6 +116,7 @@ def _relative_output_subpath(video_path, exercise):
 def process_video(video_path, out_dir, min_detection_confidence, min_tracking_confidence, force=False,
                    yolo_confidence=0.7, crop_padding=0.75):
     try:
+        # keterangan (latihan, postur, sudut kamera) dibaca dari nama berkas video
         meta = parse_video_filename(video_path)
     except FilenameParseError as e:
         print(f"[skip] {e}")
@@ -131,6 +137,7 @@ def process_video(video_path, out_dir, min_detection_confidence, min_tracking_co
         df[key] = value
     df["fps"] = fps
 
+    # urutan kolom: keterangan video, lalu 132 kolom landmark
     ordered_cols = (
         ["exercise", "posture_class", "participant_id", "camera_angle", "take",
          "source_video", "fps", "frame_idx", "timestamp_sec"]
@@ -156,7 +163,7 @@ def main():
     args = parser.parse_args()
 
     videos = find_videos(args.inputs)
-    if not videos:
+    if not videos:   
         print("Tidak ada video ditemukan.")
         return
 

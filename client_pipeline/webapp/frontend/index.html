@@ -379,13 +379,7 @@ const YOLO_REDETECT_EVERY = 5;
 let cachedDet = null;
 let framesSinceDetect = 0;
 
-// Batas sisi terpanjang gambar yg diproses YOLO/MediaPipe -- BUKAN resolusi
-// tampilan/rekaman, cuma resolusi kerja internal. Video upload (bisa 1080p+)
-// jauh lebih lambat diproses drpd kamera live (default getUserMedia biasanya
-// jauh lebih kecil tanpa constraint eksplisit) justru krn beda resolusi ini,
-// BUKAN krn model/HP beda kemampuan -- lihat log timing YOLO/pose per frame.
-// Menyamakan batas ini bikin upload & live sama-sama diproses di resolusi
-// yg dibatasi, tanpa mengubah timestamp/window sama sekali (tetap t=idx/30).
+// batas sisi terpanjang gambar yang diproses YOLO dan MediaPipe (resolusi kerja, bukan resolusi tampilan)
 const MAX_PROC_LONG_SIDE = 720;
 const procCanvas = document.createElement("canvas");
 const procCtx = procCanvas.getContext("2d");
@@ -402,10 +396,7 @@ function getProcessingFrame(video) {
   procCanvas.width = pw;
   procCanvas.height = ph;
   procCtx.drawImage(video, 0, 0, pw, ph);
-  // dispScale: kalikan koordinat hasil deteksi (di ruang procCanvas yg kecil)
-  // dgn ini utk balik ke ruang video.videoWidth/Height asli, dipakai HANYA
-  // saat menggambar overlay skeleton (supaya tetap presisi di layar penuh),
-  // TIDAK dipakai sama sekali utk crop MediaPipe (itu tetap di resolusi kecil).
+  // dispScale: mengembalikan koordinat deteksi ke ukuran video asli (hanya untuk menggambar skeleton)
   return { source: procCanvas, w: pw, h: ph, dispScale: vw / pw };
 }
 
@@ -434,10 +425,7 @@ function resetCycleEvidence() {
   cycleAngles = { min: null, max: null };
 }
 
-// Preview upload: skeleton per-frame yg sudah dihitung saat pemrosesan
-// disimpan di sini, lalu digambar ULANG (bukan dihitung ulang) saat video
-// diputar normal setelah selesai diproses -- lihat loopBody(), drawOverlay(),
-// startReplayLoop().
+// skeleton hasil pemrosesan upload disimpan lalu digambar ulang saat video diputar
 let replayFrames = [];
 let lastDrawState = null;
 let replayRafId = null;
@@ -453,6 +441,7 @@ function captureThumb() {
   snapCanvas.height = h;
   snapCtx.drawImage(video, 0, 0, w, h);
   snapCtx.drawImage(canvas, 0, 0, w, h);
+  // foto frame untuk ringkasan sesi (siklus yang salah)
   return snapCanvas.toDataURL("image/jpeg", 0.75);
 }
 
@@ -585,9 +574,7 @@ for (const r of modeRadios) {
 }
 
 function unlockAudio() {
-  // Browser HP blokir autoplay audio kecuali dipicu dari gesture user langsung --
-  // klik tombol connect/mulai analisis ITU gesture-nya, dipakai buat "buka kunci"
-  // audio duluan (sama seperti _UNLOCK_AUDIO_BTN_HTML di app.py produksi).
+  // browser HP memblokir audio otomatis; klik tombol mulai dipakai untuk membuka kunci audio
   try {
     const a = new Audio();
     a.muted = true;
@@ -599,12 +586,7 @@ let lastAudioAtMs = 0;
 let currentAudioEl = null;
 
 function maybePlayWarningAudio(entry, prevEntry) {
-  // Persis pola render_audio() di app.py: skip kalau kelas sama persis dgn
-  // siklus sebelumnya (biar gak spam audio yg sama berturut-turut), skip kalau
-  // kelasnya "correct" (gak ada peringatan), jeda minimal 3 detik antar audio.
-  // "Sama" dibandingkan pakai KEY (tanpa suffix _concentric/_eccentric) --
-  // squat_backbend_eccentric lalu squat_backbend_concentric itu peringatan
-  // yg SAMA (backbend lagi), bukan peringatan baru, jadi jangan bunyi lagi.
+  // audio peringatan: lewati kelas yang sama dengan siklus sebelumnya, kelas benar, atau jeda kurang dari 3 detik
   const key = displayName(entry.class);
   const prevKey = prevEntry ? displayName(prevEntry.class) : null;
   if (prevKey !== null && prevKey === key && prevEntry.alerted) {
@@ -615,9 +597,7 @@ function maybePlayWarningAudio(entry, prevEntry) {
   const now = performance.now();
   if (now - lastAudioAtMs < 3000) return;
   lastAudioAtMs = now;
-  // File audio (gTTS) durasinya 4-7 detik, LEBIH PANJANG dari jeda 3 detik --
-  // tanpa distop dulu, audio baru numpuk di atas audio lama yg masih muter
-  // (kedengaran "nonstop"/berantakan). Hentikan yg lama dulu sebelum mulai yg baru.
+  // hentikan audio lama sebelum memutar yang baru (audio lebih panjang dari jeda 3 detik)
   if (currentAudioEl) {
     currentAudioEl.pause();
     currentAudioEl.currentTime = 0;
@@ -629,6 +609,7 @@ function maybePlayWarningAudio(entry, prevEntry) {
 
 let localCountdownTimer = null;
 
+// hitung mundur sebelum analisis dimulai (Pengaturan, bawaan 5 detik)
 function startLocalCountdown(countdownSec) {
   stopLocalCountdown();
   if (!countdownSec || countdownSec <= 0) return;
@@ -653,9 +634,7 @@ function stopLocalCountdown() {
 
 function handleResultMessage(msg) {
   recvCount++;
-  // Pesan asli dari backend sdh datang -- timer lokal (perkiraan) gak dipakai lagi,
-  // countdown_remaining dari backend yg jadi acuan (lebih akurat, dari waktu video
-  // sebenarnya bukan wall-clock browser).
+  // pesan dari server sudah datang: hitung mundur memakai countdown_remaining dari server
   stopLocalCountdown();
   lastRepCount = msg.rep_count;
   setRep(msg.rep_count);
@@ -734,6 +713,7 @@ async function startFreshSession(exercise, countdownSec) {
         resolve();
       }
     };
+    // kirim jenis latihan dan lama hitung mundur ke server
     ws.send(JSON.stringify({ type: "init", exercise, countdown_sec: countdownSec }));
   });
 }
@@ -741,9 +721,7 @@ async function startFreshSession(exercise, countdownSec) {
 const LOAD_MAX_ATTEMPTS = 5;
 const LOAD_RETRY_DELAY_MS = 2000;
 
-// Model YOLO+MediaPipe ukurannya puluhan MB -- kalau koneksi lambat/putus
-// sesaat, panggilan load() bisa gagal/timeout. Daripada diam (kelihatan
-// "gak muncul apa-apa"), coba ulang otomatis dengan status yang kelihatan.
+// model besar: bila gagal dimuat, coba ulang otomatis dengan status yang terlihat
 async function loadWithRetry(loadFn, label, step, friendly) {
   for (let attempt = 1; attempt <= LOAD_MAX_ATTEMPTS; attempt++) {
     statusEl.textContent = `Memuat ${label}... (percobaan ke-${attempt}/${LOAD_MAX_ATTEMPTS})`;
@@ -766,7 +744,7 @@ async function setup() {
   connectBtn.disabled = true;
   startUploadBtn.disabled = true;
 
-  // 640px = resolusi efektif YOLO arsitektur utama; deteksi cuma tiap YOLO_REDETECT_EVERY frame.
+  // YOLO memakai input 640; deteksi dijalankan tiap YOLO_REDETECT_EVERY frame (Tabel 3.5)
   yolo = new YoloDetector();
   await loadWithRetry(() => yolo.load("models/yolo11n_640.onnx", 640), "model YOLO", 1, "Memuat model deteksi orang");
 
@@ -777,9 +755,7 @@ async function setup() {
   let poseBackend;
   await loadWithRetry(async () => {
     try {
-      // Sama pola dgn YOLO: coba GPU dulu, kalau device gak dukung, JANGAN gagal
-      // total -- otomatis coba lagi pakai CPU (delegate berbeda dari yg webgpu/wasm
-      // dipakai YOLO, tapi ide fallback-nya sama).
+      // MediaPipe: coba GPU dulu, bila gagal pakai CPU
       poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: "models/pose_landmarker_full.task", delegate: "GPU" },
         runningMode: "VIDEO",
@@ -1044,11 +1020,7 @@ async function loopBody() {
   }
 }
 
-// Dipakai HANYA saat preview upload diputar ulang (lihat startReplayLoop()).
-// Meniru persis gambar overlay yg dibuat processCurrentVideoFrame() di bawah,
-// tapi dari data yg sudah dihitung & disimpan (replayFrames), tanpa menghitung
-// ulang YOLO/MediaPipe -- makanya bisa mulus walau videonya diputar biasa.
-// Kalau gaya gambar di processCurrentVideoFrame() diubah, ubah juga di sini.
+// menggambar ulang overlay dari data tersimpan saat preview upload diputar
 function drawOverlay(state) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!state) return;
@@ -1086,10 +1058,7 @@ function drawOverlay(state) {
   ctx.strokeRect(x1 * dispScale, y1 * dispScale, (x2 - x1) * dispScale, (y2 - y1) * dispScale);
 }
 
-// entry: item dari replayFrames ({draw, rep, cls, clsClass}) -- gambar ulang
-// skeleton DAN kembalikan teks panel (Repetisi/clsText) ke kondisi persis
-// seperti saat frame itu diproses pertama kali, biar panel "ikut" video saat
-// preview diputar/di-scrub, bukan diam di angka akhir.
+// entry: satu item replayFrames; gambar skeleton dan kembalikan teks panel seperti saat frame diproses
 function applyReplayState(entry) {
   drawOverlay(entry ? entry.draw : null);
   if (!entry) return;
@@ -1108,8 +1077,7 @@ function startReplayLoop() {
   replayRafId = requestAnimationFrame(step);
 }
 
-// Dipakai LIVE (via startCamera) maupun Upload Video (via video.play() biasa)
-// -- keduanya lewat loop()/loopBody() yang sama, real-time.
+// dipakai kamera langsung dan upload video; keduanya lewat loop yang sama
 async function processCurrentVideoFrame(mediapipeTimestampMs = null) {
   const t0 = performance.now();
   const { source: procSource, w: procW, h: procH, dispScale } = getProcessingFrame(video);
@@ -1125,10 +1093,7 @@ async function processCurrentVideoFrame(mediapipeTimestampMs = null) {
     ranRealDetect = true;
   }
   const t1 = performance.now();
-  // Dipisah: "real" cuma dicatat pas YOLO BENERAN jalan (1 dari tiap
-  // YOLO_REDETECT_EVERY frame) -- rata2 gabungan/"all" akan keliatan kecil krn
-  // sebagian besar frame cuma pakai cache (~0ms), itu BUKTI caching jalan, bukan
-  // berarti tiap frame beneran cuma segitu.
+  // waktu YOLO hanya dicatat saat benar-benar berjalan (1 dari tiap YOLO_REDETECT_EVERY frame)
   timingLog.yoloAll.push(t1 - t0);
   if (ranRealDetect) timingLog.yoloReal.push(t1 - t0);
 
@@ -1137,9 +1102,7 @@ async function processCurrentVideoFrame(mediapipeTimestampMs = null) {
   let drawState = null;
 
   if (det) {
-    // cx1/cy1/cropW/cropH di ruang procSource (kecil, buat kecepatan).
-    // Dikali dispScale HANYA saat digambar ke overlay (resolusi penuh),
-    // TIDAK pernah dipakai buat crop MediaPipe -- itu tetap di ruang kecil.
+    // koordinat di ruang procSource (kecil); dikali dispScale hanya untuk menggambar overlay
     const cropBox = expandBbox(det.box, 0.75, procW, procH);
     const [cx1, cy1, cx2, cy2] = cropBox;
     const cropW = cx2 - cx1;

@@ -8,7 +8,7 @@ kamera, menghitung repetisi, lalu memberi peringatan teks + suara kalau postur s
 
 Sistem utama (yang dibahas di buku) ada di folder `client_pipeline/`.
 Repo referensi Ko et al. (2024) hanya dipelajari, tidak dikopi.
-Ringkasan lengkap ada di `docs/project_context.md`.
+Berkas ini adalah satu-satunya README proyek.
 
 ## Peta folder
 
@@ -22,9 +22,22 @@ Ringkasan lengkap ada di `docs/project_context.md`.
   - `webapp/app.py` — server (halaman web + WebSocket, satu port)
   - `webapp/frontend/` — `index.html`, `yolo.js`, `crop.js`, model YOLO dan MediaPipe untuk browser
   - `webapp/backend/landmark_pipeline.py` — otak di server: sudut, window, klasifikasi, hitung repetisi
+- `client_pipeline_v2/` — model v2 (231 fitur) sebagai pembanding untuk pengujian E2 v2
 - `src/` — kode yang dipakai bareng: `extraction/`, `features/`, `training/`, `detection/`, `app/` (hanya `rep_counter.py` dan `warnings_content.py` yang dipakai)
 - `models/yolo11n.pt` — model YOLO untuk ekstraksi (dipakai script ekstraksi, jangan dihapus)
-- `docs/` — proposal, referensi, catatan
+- `docs/` — buku, proposal, referensi, dan `pengujian/` (skrip dan hasil Bab IV)
+
+## Kenapa ada folder yang mirip?
+
+| Yang terlihat mirip | Yang dipakai | Penjelasan |
+|---|---|---|
+| `client_pipeline/models/`, `client_pipeline_v2/models/`, `models/` | `client_pipeline/models/` | Itu model utama (v1) yang dipakai aplikasi dan dibahas di buku. `client_pipeline_v2/models/` adalah model pembanding v2 untuk E2 v2 (tanpa 132 koordinat absolut, jadi 231 fitur). `models/` di akar hanya dipakai untuk `yolo11n.pt`; model lain di dalamnya sisa versi pertama dan tidak dipakai. |
+| `data/extracted_landmarks/` (akar), `client_pipeline/data/extracted_landmarks/`, `client_pipeline/data/labeled/` | `client_pipeline/data/labeled/` | Ekstraksi pertama (akar) memakai MediaPipe versi lama dan di situlah label manual dibuat. Browser hanya punya MediaPipe Tasks, jadi data diekstrak ulang dengan Tasks dan crop YOLO (`client_pipeline/data/extracted_landmarks/`). `labeled/` adalah hasil ekstraksi baru plus label. |
+| Apakah label dibuat ulang? | Tidak | `migrate_labels.py` menyalin label per nomor frame ke data baru. Hasilnya 81 dari 81 video identik dengan label lama. |
+| `extract_landmarks.py` ada di dua tempat | `client_pipeline/scripts/` | Yang di `src/extraction/` adalah versi pertama; sekarang hanya dipakai `migrate_labels.py` untuk fungsi bantu. |
+| `src/` dan `client_pipeline/` | Keduanya | `src/` berisi kode bersama (fitur, deteksi, pelatihan, repetisi). `client_pipeline/` berisi perintah yang dijalankan, aplikasi web, model, dan data. |
+| `app.py` di akar dan `src/app/live_pipeline.py` | Tidak dipakai | Versi pertama (Streamlit). Sistem di buku adalah `client_pipeline/webapp/`. |
+| `data/windowed_features/` (akar) | `client_pipeline/data/windowed_features/` | Dataset akhir: train 39.298 window (setelah flip) dan test 7.432 window. |
 
 ## Cara kerja singkat
 
@@ -68,7 +81,7 @@ venv\Scripts\python.exe -m pip install -r requirements.txt
 venv\Scripts\python.exe -m pip install websockets
 ```
 
-`websockets` dipakai server web arsitektur baru, belum tercatat di `requirements.txt`.
+`websockets` dipakai server web dan belum tercatat di `requirements.txt`.
 
 ### 1. Ekstrak pose dari video
 
@@ -100,6 +113,10 @@ venv\Scripts\python.exe src\extraction\label_batch.py client_pipeline\data\extra
 Kontrol saat playback: `space` play/pause (pertama kali = tandai mulai gerakan), `u`/`d` tandai
 naik/turun, `e` buang, `r` ikut auto, `,` `.` mundur/maju 1 frame, `s` simpan, `q` simpan lalu keluar.
 
+Alat ini hanya melabel fase. Postur (benar atau salah) dan sudut kamera diambil dari nama berkas video.
+Hasilnya kolom `phase`, `label_source` (manual atau auto), dan `class` (latihan_postur_fase).
+Dataset hanya memakai CSV yang semua framenya berlabel manual.
+
 Setelah semua CSV di folder itu selesai dilabel, salin ke folder `labeled` (struktur folder sama):
 
 ```powershell
@@ -113,6 +130,10 @@ venv\Scripts\python.exe client_pipeline\scripts\build_dataset.py squat --window-
 venv\Scripts\python.exe client_pipeline\scripts\build_dataset.py benchpress --window-sec 0.5 --coord-relative --flip-augment
 venv\Scripts\python.exe client_pipeline\scripts\build_dataset.py deadlift --window-sec 0.5 --coord-relative --flip-augment
 ```
+
+Hasil: `client_pipeline\data\windowed_features\splits\{latihan}_train.csv` dan `{latihan}_test.csv`
+(satu baris = satu window: 15 kolom keterangan + 363 fitur), serta `{latihan}_scaler.pkl` dan
+`{latihan}_feature_config.json` di `client_pipeline\models\`.
 
 ### 4. Latih model
 
@@ -159,9 +180,26 @@ muncul di halaman setelah selesai.
 Urutannya: langkah 1 -> langkah 2 (label + salin ke `labeled`) -> langkah 3 -> langkah 4 -> langkah 5.
 Angka jumlah sampel di laporan berubah kalau data baru ikut dilatih.
 
+## Pengujian (Bab IV)
+
+Skrip ada di `docs\pengujian\`. Semua dijalankan dari root proyek dan hanya membaca model dan data; keduanya tidak berubah.
+
+| ID | Uji | Perintah | Keluaran |
+|---|---|---|---|
+| A1 | Metrik model | tidak ada skrip | `client_pipeline\models\*_evaluation.json` (dari langkah 4) |
+| A2 | Sliding window vs per-frame | `venv\Scripts\python docs\pengujian\A2_perframe_vs_window\A2.py` | `A2_tabel.csv` |
+| A3 | Model 2 sudut diagonal vs 3 sudut | `venv\Scripts\python docs\pengujian\A3_diagonal_vs_depan\A3.py` | `hasil\*_evaluation_2sudut.json` |
+| A4a | Komponen model final | `venv\Scripts\python docs\pengujian\A4_konfigurasi_final\A4a_komponen_model.py` | `A4a_tabel.csv`, `A4a_detail.json`, `A4a_terminal.log` |
+| A4b | Panjang window (0,4 sampai 1,0 detik) | `venv\Scripts\python docs\pengujian\A4_konfigurasi_final\A4b_panjang_window.py` | `A4b_tabel.csv`, `A4b_detail.json`, `A4b_terminal.log` |
+| B1 | MAE repetisi (Persamaan 12) | `venv\Scripts\python docs\pengujian\B1_repetisi\B1_repetisi.py` | `B1_tabel.csv`, `B1_detail.json`, `B1_terminal.log` |
+| C1 | YOLOv5 vs YOLOv11 di browser | `venv\Scripts\python docs\pengujian\C1_yolov5_vs_yolov11\C1_yolo.py --browser chrome` | `C1_tabel.csv`, `C1_detail.json`, `C1_terminal.log` |
+| D1 | Antarmuka per modul | tabel skenario `docs\pengujian\D1_antarmuka\D1_skenario.csv` | diisi di Sheets |
+| E2 | Pengguna baru | tabel `docs\pengujian\E2_pengguna_baru\E2_tabel.csv` | diisi di Sheets |
+| G1 | Contoh kamera diturunkan (Lampiran 3) | tangkapan layar di `docs\pengujian\G1_kamera_diturunkan\` | bukan uji akurasi |
+
+C1 memakai Chrome. Jendela pelabelan kotak orang hanya muncul pada run pertama; hasil pelabelan tersimpan.
+
 ## Catatan
 
-- Arsitektur lama (Streamlit: `app.py` di root dan `src/app/live_pipeline.py`) masih ada sebagai riwayat
-  percobaan dan sumber beberapa fungsi. Tidak dipakai lagi.
 - Kalau `import` error soal DLL `onnxruntime` di Windows saat menjalankan script tambahan, tambahkan
   `import torch` di baris paling atas script itu.

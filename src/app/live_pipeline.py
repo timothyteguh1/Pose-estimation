@@ -18,7 +18,7 @@ tahap preprocessing/training:
     - PersonDetector/expand_bbox() [src/detection/yolo_detector.py]
     - OnlineRepCounter            [src/app/rep_counter.py]
     - Pipeline (scaler+rf) hasil train_model.py -- SATU pkl, sama seperti
-      dipakai predict_video.py, TIDAK fit ulang apa pun.
+      saat disimpan, TIDAK fit ulang apa pun.
 
 Window (sliding, Eq.2/3) dibangun dari buffer ROLLING -- deque maxlen=swl,
 begeser 1 frame tiap ada frame baru masuk (persis stride=1 training).
@@ -73,7 +73,7 @@ class LivePosturePipeline:
                 raise FileNotFoundError(
                     f"{p} tidak ada -- jalankan dulu build_dataset.py & train_model.py {exercise}")
         with open(model_path, "rb") as f:
-            self.pipeline = pickle.load(f)  # Pipeline(scaler, rf) -- SAMA persis dgn predict_video.py
+            self.pipeline = pickle.load(f)  # Pipeline(scaler, rf) -- SAMA persis dgn hasil train_model.py
         with open(config_path) as f:
             self.config = json.load(f)
         self.feat_cols = self.config["feat_cols"]

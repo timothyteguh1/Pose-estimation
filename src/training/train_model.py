@@ -1,26 +1,4 @@
-"""Tahap 3: training & testing Random Forest (bab 6.1.3 & 8.3.2 proposal).
-
-Model = Random Forest saja -- proposal eksplisit cuma sebut 1 model (beda
-dari Ko et al. yang bandingkan LR/Ridge/GB). 1 exercise = 1 model terpisah
-(squat_rf.pkl, dst).
-
-Alur:
-    1. Load data/windowed_features/splits/{exercise}_train.csv + _test.csv
-       (sudah di-window + dinormalisasi oleh build_dataset.py)
-    2. Kolom fitur diambil dinamis dari header CSV
-    3. RandomForestClassifier(class_weight='balanced') -- kelas kita timpang
-       (concentric jauh lebih banyak dari eccentric)
-    4. Evaluasi ke test set: accuracy, precision, recall, F1 (weighted,
-       indikator utama sesuai bab 8.4), classification report, confusion matrix
-    5. Simpan model final sebagai 1 file ({exercise}_rf.pkl): scaler (hasil
-       build_dataset.py) + classifier digabung jadi 1 sklearn Pipeline, gaya
-       Ko et al -- angka evaluasi tidak berubah (pipeline final setara,
-       bukan re-fit).
-
-Usage:
-    python src/training/train_model.py squat
-    python src/training/train_model.py squat --n-estimators 200
-"""
+"""Latih Random Forest per latihan, uji pada data test, lalu simpan model (scaler dan Random Forest) dalam satu berkas."""
 import argparse
 import json
 import pickle
@@ -97,6 +75,7 @@ def main():
     args = parser.parse_args()
 
     print(f"=== Training Random Forest: {args.exercise} ===")
+    # baca tabel train dan test hasil build_dataset
     X_train, y_train, feat_cols = load_split(args.exercise, "train")
     X_test, y_test, feat_cols_test = load_split(args.exercise, "test")
 
@@ -108,6 +87,7 @@ def main():
           f"{y_train.nunique()} kelas: {sorted(y_train.unique())}")
     print(f"test : {len(X_test)} sampel")
 
+    # Random Forest (Tabel 3.4): jumlah pohon, min_samples_leaf, class_weight, seed
     model = RandomForestClassifier(
         n_estimators=args.n_estimators,
         min_samples_leaf=args.min_samples_leaf,
@@ -116,18 +96,20 @@ def main():
     )
     model.fit(X_train, y_train)
 
+    # uji pada data test
     y_pred = model.predict(X_test)
 
     accuracy = accuracy_score(y_test, y_pred)
     precision = precision_score(y_test, y_pred, average="weighted", zero_division=0)
     recall = recall_score(y_test, y_pred, average="weighted", zero_division=0)
+    # Persamaan 11: F1 berbobot
     f1 = f1_score(y_test, y_pred, average="weighted", zero_division=0)
 
     print(f"\n=== Evaluasi ({args.exercise}) ===")
     print(f"Accuracy : {accuracy:.4f}")
     print(f"Precision: {precision:.4f} (weighted)")
     print(f"Recall   : {recall:.4f} (weighted)")
-    print(f"F1-score : {f1:.4f} (weighted) <- indikator utama (bab 8.4 proposal)")
+    print(f"F1-score : {f1:.4f} (weighted)")
 
     labels = sorted(y_test.unique())
     report = classification_report(y_test, y_pred, labels=labels, output_dict=True, zero_division=0)
@@ -138,9 +120,7 @@ def main():
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Gabungkan scaler (build_dataset.py) + classifier baru jadi 1 Pipeline,
-    # gaya Ko et al -- scaler-nya sama persis (tidak di-fit ulang), pipeline
-    # final ini setara, bukan model baru.
+    # scaler dan Random Forest digabung jadi satu berkas model
     scaler_path = MODELS_DIR / f"{args.exercise}_scaler.pkl"
     if not scaler_path.exists():
         print(f"[error] {scaler_path} tidak ada -- jalankan dulu build_dataset.py {args.exercise}.")
@@ -154,7 +134,7 @@ def main():
         pickle.dump(pipeline, f)
     print(f"\n[ok] model (scaler+RF digabung 1 pipeline) disimpan: {model_path}")
 
-    scaler_path.unlink()  # sudah nempel di dalam pipeline, file terpisah jadi redundan
+    scaler_path.unlink()  # scaler sudah ada di dalam model
     print(f"[ok] {scaler_path.name} dihapus (sudah nempel di dalam {model_path.name})")
 
     eval_path = MODELS_DIR / f"{args.exercise}_evaluation.json"
